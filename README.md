@@ -1,3 +1,6 @@
+> **Personal ChatGPT edition**
+> For this fork, start with the [personal setup and Linux guide](personal/README.md). The instructions below describe the upstream CopilotKit product.
+
 <div align="center">
 
 <h1>

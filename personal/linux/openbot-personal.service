@@ -1,0 +1,30 @@
+[Unit]
+Description=OpenBot Personal
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=openbot-personal
+Group=openbot-personal
+StateDirectory=openbot-personal
+StateDirectoryMode=0700
+WorkingDirectory=/opt/openbot-personal
+Environment=PATH=/opt/openbot-personal/runtime/bin:/usr/bin:/bin
+Environment=HOME=/var/lib/openbot-personal
+Environment=CODEX_HOME=/var/lib/openbot-personal/.codex
+Environment=OPENBOT_DATA=/var/lib/openbot-personal
+ExecStart=/opt/openbot-personal/runtime/bin/node server.mjs
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+LimitCORE=0
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

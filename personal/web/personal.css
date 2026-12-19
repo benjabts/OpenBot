@@ -1,0 +1,70 @@
+@import "tailwindcss" source(none);
+@import "tw-animate-css";
+@import "@fontsource-variable/inter";
+@import "../../app/src/theme.css";
+@import "../../app/src/typeset.css";
+@import "../../app/src/bot-markdown.css";
+@source "./*.tsx";
+@source "../../app/src/components/ui";
+@source "../../app/src/components/layout";
+@source "../../app/src/components/agents";
+@source "../../app/src/components/home";
+@source "../../app/src/components/channels/composer/frame.ts";
+
+button:enabled {
+  cursor: pointer;
+}
+.no-scrollbar {
+  scrollbar-width: none;
+}
+.typeset-reply {
+  overflow-wrap: anywhere;
+}
+.typeset-reply pre {
+  max-width: 100%;
+  overflow-x: auto;
+}
+.typeset-reply table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+}
+[data-slot="sidebar-wrapper"] {
+  height: 100dvh;
+  min-height: 0;
+}
+/* Home's intro, kept in step with app/src/styles.css */
+@keyframes home-rise {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+    filter: blur(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+    filter: blur(0);
+  }
+}
+.home-intro [data-intro] {
+  animation: home-rise 700ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+.home-intro [data-intro="heading"] {
+  animation-delay: 150ms;
+}
+.home-intro [data-intro="box"] {
+  animation-delay: 300ms;
+  animation-duration: 850ms;
+}
+.home-intro [data-intro="hint"] {
+  animation-delay: 300ms;
+  animation-duration: 850ms;
+}
+.home-intro [data-intro="explore"] {
+  animation-delay: 560ms;
+}
+@media (prefers-reduced-motion: reduce) {
+  .home-intro [data-intro] {
+    animation: none;
+  }
+}
