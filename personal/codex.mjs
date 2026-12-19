@@ -213,3 +213,38 @@ export async function reply({ cwd, signal, bot, messages, message, delta }) {
     }
   });
 }
+
+// Keep the official client alive while the owner confirms on openai.com.
+// Repeated clicks reuse the same pending request. Never return account tokens.
+let pendingLogin;
+export function deviceLogin(cwd) {
+  if (pendingLogin) return pendingLogin;
+  const { promise, resolve, reject } = Promise.withResolvers();
+  pendingLogin = promise;
+  const controller = new AbortController();
+  const startup = setTimeout(() => controller.abort(), 20000);
+  const timeout = setTimeout(() => controller.abort(), 900000);
+  session(cwd, controller.signal, async ({ signedIn, request, read }) => {
+    if (signedIn) return resolve({ authenticated: true });
+    const result = await request("account/login/start", {
+      type: "chatgptDeviceCode",
+    });
+    if (
+      result.type !== "chatgptDeviceCode" ||
+      new URL(result.verificationUrl).origin !== "https://auth.openai.com" ||
+      !/^[A-Z0-9-]{6,24}$/i.test(result.userCode)
+    ) throw new Error(offline);
+    clearTimeout(startup);
+    resolve({ url: result.verificationUrl, code: result.userCode });
+    for (;;) {
+      const { method, params } = await read();
+      if (method === "account/login/completed" && params.loginId === result.loginId)
+        return;
+    }
+  }).catch(reject).finally(() => {
+    clearTimeout(startup);
+    clearTimeout(timeout);
+    pendingLogin = undefined;
+  });
+  return promise;
+}

@@ -37,7 +37,7 @@ ssh -t HOST 'cd openbot-release && tar -xzf openbot-personal.tgz && sudo bash li
 
 The first-install script refuses to overwrite an existing installation or use an occupied port. It downloads a checksum-pinned Node runtime and the official Codex CLI 0.167.0 from npm into /opt/openbot-personal. A separate unprivileged account owns /var/lib/openbot-personal. The systemd unit starts on boot. If already root, omit sudo.
 
-On the server, run the following from a private terminal. Sign in on your own device through [OpenAI's device authorization flow](https://learn.chatgpt.com/docs/auth). Never paste a login code, token or password into chat. You might need to enable device code login in ChatGPT security settings.
+Choose **Connect ChatGPT** in the private web app, follow the OpenAI link, enter the temporary code there, then choose **Check connection**. You can also sign in from a private server terminal. Sign in on your own device through [OpenAI's device authorization flow](https://learn.chatgpt.com/docs/auth). Never paste a login code, token or password into chat. You might need to enable device code login in ChatGPT security settings.
 
 ```sh
 cd /var/lib/openbot-personal

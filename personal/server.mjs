@@ -5,7 +5,7 @@ import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join, resolve, extname } from "node:path";
-import { connected, reply } from "./codex.mjs";
+import { connected, deviceLogin, reply } from "./codex.mjs";
 
 process.umask(0o077);
 const port = Number(process.env.PORT || 4816);
@@ -166,7 +166,7 @@ const server = createServer(async (req, res) => {
       res.setHeader("Content-Type", type);
       return res.end(readFileSync(join(web, file)));
     }
-    if (req.method !== "POST" || !["/api/chat", "/api/agents"].includes(path))
+    if (req.method !== "POST" || !["/api/chat", "/api/agents", "/api/device"].includes(path))
       return reject(res, 404, "Page not found.");
     if (
       req.headers["x-openbot"] !== "personal" ||
@@ -188,6 +188,13 @@ const server = createServer(async (req, res) => {
     }
     if (!body || typeof body !== "object")
       return reject(res, 400, "Invalid request.");
+    if (path === "/api/device") {
+      try {
+        return json(res, 200, await deviceLogin(cwd));
+      } catch {
+        return reject(res, 503, "Could not start ChatGPT sign-in. Try again.");
+      }
+    }
     if (path === "/api/agents") {
       const { name, instructions = "" } = body;
       if (

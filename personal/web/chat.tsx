@@ -22,6 +22,7 @@ import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Button } from "@/components/ui/button";
 import { MESSAGE_BOX_FRAME } from "@/components/channels/composer/frame";
 import { cn } from "@/lib/utils";
+import { deviceLogin } from "./client";
 import type { Thread, Workspace, Bot, Message as Line } from "./client";
 
 function Copy({ content }: { content: string }) {
@@ -185,18 +186,7 @@ export function ChatPane({
 
   const composer = (
     <div ref={area} className="mx-auto flex w-full max-w-3xl flex-col">
-      {!state.authenticated && (
-        <div className="mb-4 text-sm" role="status">
-          <p className="font-medium">Connect your ChatGPT plan</p>
-          <p>
-            On the server, run <code>codex login --device-auth</code> as the
-            OpenBot service user. After you sign in, check the connection.
-          </p>
-          <Button variant="outline" size="sm" className="mt-2" onClick={retry}>
-            Check connection
-          </Button>
-        </div>
-      )}
+      {!state.authenticated && <ConnectChatGPT retry={retry} />}
       {error && (
         <p className="mb-3 wrap-anywhere text-sm text-destructive" role="alert">
           {error}
@@ -379,5 +369,51 @@ export function ChatPane({
         </>
       )}
     </>
+  );
+}
+
+function ConnectChatGPT({ retry }: { retry: () => void }) {
+  const [device, setDevice] = useState<{ url: string; code: string }>();
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState("");
+  async function connect() {
+    setBusy(true);
+    setProblem("");
+    try {
+      const result = await deviceLogin();
+      if ("code" in result) setDevice(result);
+      else retry();
+    } catch {
+      setProblem("Could not start sign-in. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="mb-4 text-sm" role="status">
+      <p className="font-medium">Connect your ChatGPT plan</p>
+      {device ? (
+        <>
+          <p className="my-2">
+            <a className="underline" href={device.url} target="_blank" rel="noreferrer">
+              Sign in at OpenAI
+            </a>{" "}
+            and enter <code className="select-all font-bold">{device.code}</code>.
+            Keep this code private. Then check the connection here.
+          </p>
+        </>
+      ) : (
+        <p>Sign in with Codex to use your subscription on this server.</p>
+      )}
+      {problem && <p role="alert">{problem}</p>}
+      <div className="mt-2 flex flex-wrap gap-2">
+        <Button size="sm" disabled={busy} onClick={connect}>
+          {busy ? "Connecting…" : device ? "Refresh code" : "Connect ChatGPT"}
+        </Button>
+        <Button variant="outline" size="sm" onClick={retry}>
+          Check connection
+        </Button>
+      </div>
+    </div>
   );
 }

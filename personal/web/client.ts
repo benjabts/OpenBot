@@ -80,3 +80,7 @@ export async function chat(
     await stream.cancel().catch(() => {});
   }
 }
+
+export const deviceLogin = async (): Promise<
+  { authenticated: true } | { url: string; code: string }
+> => (await request("device", {})).json();

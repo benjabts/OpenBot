@@ -24,7 +24,7 @@ curl -fsSL "https://nodejs.org/dist/v24.24.0/node-v24.24.0-linux-$arch.tar.xz" -
 echo "$digest  $stage/node.tar.xz" | sha256sum -c -
 mkdir "$stage/runtime"
 tar -xJf "$stage/node.tar.xz" -C "$stage/runtime" --strip-components=1 --no-same-owner
-export PATH="$stage/runtime/bin:/usr/bin:/bin"
+export PATH="$stage/runtime/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 npm install -g --prefix "$stage/runtime" --ignore-scripts --no-fund --no-audit @openai/codex@0.167.0
 "$stage/runtime/bin/codex" --version
 install -d -m 755 "$base/web"

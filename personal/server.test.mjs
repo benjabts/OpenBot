@@ -76,6 +76,9 @@ test("private, same-origin API and persistent Bots without a login", async (t) =
     403,
   );
   assert.equal((await call("agents", { name: " " })).status, 400);
+  assert.equal((await call("device", {}, { authorization: "" })).status, 401);
+  assert.equal((await call("device", {}, { "X-OpenBot": "" })).status, 403);
+  assert.equal((await call("device", {})).status, 503);
   const bot = await (
     await call("agents", {
       name: "Writer",

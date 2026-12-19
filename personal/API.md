@@ -5,6 +5,7 @@ The personal web entry point and server are released together. This protocol is 
 | Method | Path | Request | Response |
 |---|---|---|---|
 | GET | /api/state | | { authenticated, agents, conversations } where authenticated indicates a ChatGPT Codex session |
+| POST | /api/device | {} | { url, code } for a temporary ChatGPT login or { authenticated: true } if already connected |
 | POST | /api/agents | { name, instructions? } | { id, name, instructions } |
 | GET | /api/conversations/:id | | { id, agentId, title, updatedAt, messages } |
 | POST | /api/chat | { agentId, conversationId?, message } | Newline-delimited JSON, described below |
