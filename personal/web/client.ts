@@ -4,11 +4,18 @@ export type Chat = { id: string; title: string; agentId: string };
 export type Thread = Chat & { messages: Message[] };
 export type Workspace = {
   authenticated: boolean;
+  provider?: "plan";
+  privateUrl?: string;
+  instructions?: string;
   agents: Bot[];
   conversations: Chat[];
 };
 
-async function request(path: string, body?: object, signal?: AbortSignal) {
+export async function request(
+  path: string,
+  body?: object,
+  signal?: AbortSignal,
+) {
   const response = await fetch("/api/" + path, {
     signal,
     cache: "no-store",
@@ -62,6 +69,10 @@ export async function chat(
         if (!line.trim()) continue;
         const event = JSON.parse(line);
         if (event.type === "start") conversationId = event.conversationId;
+        if (event.type === "approval")
+          window.dispatchEvent(
+            new CustomEvent("openbot-approval", { detail: event }),
+          );
         if (event.type === "delta") {
           content += event.text;
           show(content);
@@ -84,3 +95,61 @@ export async function chat(
 export const deviceLogin = async (): Promise<
   { authenticated: true } | { url: string; code: string }
 > => (await request("device", {})).json();
+
+export const updateBot = async (body: Bot): Promise<Bot> =>
+  (await request("agents/update", body)).json();
+
+export const saveInstructions = async (
+  instructions: string,
+): Promise<{ instructions: string }> =>
+  (await request("preferences", { instructions })).json();
+
+export type Connector = {
+  slug: string;
+  name: string;
+  description: string;
+  connected: boolean;
+  enabled: boolean;
+  supported: boolean;
+};
+type Directory = { configured: boolean; items: Connector[]; next?: string };
+export const listApps = async (
+  params: {
+    agentId: string;
+    search?: string;
+    cursor?: string;
+    connectedOnly?: boolean;
+  },
+  signal?: AbortSignal,
+): Promise<Directory> =>
+  (await request("connectors", { action: "list", ...params }, signal)).json();
+
+export async function connectApp({
+  agentId,
+  slug,
+}: {
+  agentId: string;
+  slug: string;
+}) {
+  const { url } = await (
+    await request("connectors", { action: "connect", agentId, slug })
+  ).json();
+  const link = new URL(url);
+  if (
+    !["https://connect.composio.dev", "https://app.composio.dev"].includes(
+      link.origin,
+    ) ||
+    !link.pathname.startsWith("/link/") ||
+    link.username ||
+    link.password
+  )
+    throw new Error("Couldn’t verify the app’s sign-in address. Try again.");
+  return link.href;
+}
+
+export const setAppAccess = async (params: {
+  agentId: string;
+  slug: string;
+  enabled: boolean;
+}): Promise<{ enabled: boolean }> =>
+  (await request("connectors", { action: "set", ...params })).json();

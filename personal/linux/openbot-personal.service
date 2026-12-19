@@ -13,6 +13,7 @@ Environment=PATH=/opt/openbot-personal/runtime/bin:/usr/bin:/bin
 Environment=HOME=/var/lib/openbot-personal
 Environment=CODEX_HOME=/var/lib/openbot-personal/.codex
 Environment=OPENBOT_DATA=/var/lib/openbot-personal
+Environment=OPENBOT_PROVIDER=plan
 ExecStart=/opt/openbot-personal/runtime/bin/node server.mjs
 Restart=on-failure
 RestartSec=5

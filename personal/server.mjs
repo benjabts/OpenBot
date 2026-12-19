@@ -1,3 +1,8 @@
+import { library } from "./library.mjs";
+import { connectors } from "./connectors.mjs";
+import { renameSync } from "node:fs";
+import { plan } from "./plan.mjs";
+import { unlinkSync } from "node:fs";
 import { execFile } from "node:child_process";
 import { createServer } from "node:http";
 import { DatabaseSync } from "node:sqlite";
@@ -16,6 +21,20 @@ const data = resolve(
 const web = fileURLToPath(new URL("./web/dist/", import.meta.url));
 const cwd = join(data, "empty");
 mkdirSync(cwd, { recursive: true });
+const subscription =
+  process.env.OPENBOT_PROVIDER === "plan" ? plan(data) : null;
+const apps = subscription ? connectors(data) : null;
+const preferences = join(data, "instructions");
+let instructions = existsSync(preferences)
+  ? readFileSync(preferences, "utf8")
+  : "";
+function put(file, text) {
+  const next = file + "." + randomUUID();
+  writeFileSync(next, text, { flag: "wx", mode: 0o600 });
+  renameSync(next, file);
+}
+const privateHost = process.env.OPENBOT_TS_HOST;
+const owner = process.env.OPENBOT_TS_OWNER;
 const passwordFile = join(data, "password");
 if (!existsSync(passwordFile))
   writeFileSync(passwordFile, randomBytes(32).toString("base64url") + "\n", {
@@ -41,6 +60,7 @@ db.exec(`
  CREATE INDEX IF NOT EXISTS by_thread ON messages(conversation,seq);
  INSERT OR IGNORE INTO agents VALUES ('personal','Personal Assistant','Be helpful, concise and practical.');
 `);
+const shelf = library(db);
 const agentById = db.prepare("SELECT * FROM agents WHERE id=?");
 const byId = db.prepare("SELECT * FROM conversations WHERE id=?");
 const history = db.prepare(
@@ -79,6 +99,42 @@ function valid(value, max) {
   return typeof value === "string" && value.trim() && value.length <= max;
 }
 let active = null;
+let decision;
+db.exec(
+  "CREATE TABLE IF NOT EXISTS approvals(id TEXT PRIMARY KEY, agentId TEXT, actions TEXT, outcome TEXT, at TEXT)",
+);
+function ask(bot, calls, emit, signal) {
+  signal.throwIfAborted();
+  const id = randomUUID();
+  const actions = calls.map((c) => ({ name: c.name, args: c.arguments }));
+  const expires = Date.now() + 90000;
+  return new Promise((resolve, reject) => {
+    const cancel = () => settle("Cancelled");
+    function settle(outcome) {
+      if (decision?.id !== id) return;
+      decision = undefined;
+      clearTimeout(timer);
+      signal.removeEventListener("abort", cancel);
+      try {
+        db.prepare("INSERT INTO approvals VALUES (?,?,?,?,?)").run(
+          id,
+          bot.id,
+          actions.map((x) => x.name).join(", "),
+          outcome,
+          new Date().toISOString(),
+        );
+        resolve(outcome === "Allowed");
+      } catch (e) {
+        reject(e);
+      }
+    }
+    const timer = setTimeout(() => settle("Expired"), 90000);
+    decision = { id, settle };
+    signal.addEventListener("abort", cancel, { once: true });
+    emit("approval", { id, bot: bot.name, actions, expires });
+  });
+}
+
 // Double-click on macOS. Only the process launched from the local desktop
 // creates a one-use ticket. Neither the password nor Codex credentials go in URLs.
 let ticket;
@@ -86,6 +142,7 @@ let localSession;
 const openLocally =
   process.platform === "darwin" && process.argv.includes("--open");
 const types = {
+  ".webmanifest": "application/manifest+json",
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript",
   ".css": "text/css",
@@ -95,7 +152,7 @@ const types = {
   ".ico": "image/x-icon",
   ".webp": "image/webp",
 };
-const server = createServer(async (req, res) => {
+async function handle(req, res, tailnet) {
   res.setHeader("Cache-Control", "no-store");
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("Referrer-Policy", "no-referrer");
@@ -104,14 +161,35 @@ const server = createServer(async (req, res) => {
     "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; object-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:",
   );
   try {
-    const host = req.headers.host;
+    const host = tailnet ? req.headers["x-forwarded-host"] : req.headers.host;
+    // Only tailscaled can reach the private Unix socket. Never trust identity
+    // headers from the TCP listener, including an SSH client.
     if (
-      !/^(localhost|127\.0\.0\.1)(:\d{1,5})?$/.test(host) ||
-      (req.headers.origin && req.headers.origin !== "http://" + host) ||
-      req.headers["sec-fetch-site"] === "cross-site"
+      tailnet &&
+      (!owner ||
+        req.headers["tailscale-user-login"] !== owner ||
+        host !== privateHost)
+    )
+      return reject(res, 403, "Only the owner can access this workspace.");
+    if (
+      (!tailnet && !/^(localhost|127\.0\.0\.1)(:\d{1,5})?$/.test(host)) ||
+      (req.headers.origin &&
+        req.headers.origin !== (tailnet ? "https://" : "http://") + host) ||
+      (req.headers["sec-fetch-site"] === "cross-site" &&
+        !(
+          tailnet &&
+          req.method === "GET" &&
+          req.url === "/" &&
+          req.headers["sec-fetch-dest"] === "document"
+        ))
     )
       return reject(res, 403, "Open the app through the private connection.");
-    if (ticket && req.method === "GET" && req.url === "/open/" + ticket) {
+    if (
+      !tailnet &&
+      ticket &&
+      req.method === "GET" &&
+      req.url === "/open/" + ticket
+    ) {
       ticket = undefined;
       localSession = randomBytes(32).toString("base64url");
       res.writeHead(303, {
@@ -130,6 +208,7 @@ const server = createServer(async (req, res) => {
         .includes("openbot_local=" + localSession);
     const auth = Buffer.from(req.headers.authorization || "");
     if (
+      !tailnet &&
       !local &&
       (auth.length !== expected.length || !timingSafeEqual(auth, expected))
     ) {
@@ -141,9 +220,45 @@ const server = createServer(async (req, res) => {
     }
     const path = new URL(req.url, "http://localhost").pathname;
     if (req.method === "GET") {
+      if (path === "/api/models" && subscription) {
+        try {
+          return json(
+            res,
+            200,
+            await subscription.catalog(AbortSignal.timeout(15000)),
+          );
+        } catch {
+          return reject(
+            res,
+            503,
+            "Could not load your models. Check your ChatGPT connection.",
+          );
+        }
+      }
+      if (path === "/api/approvals")
+        return json(res, 200, {
+          items: db
+            .prepare("SELECT * FROM approvals ORDER BY at DESC LIMIT 100")
+            .all(),
+        });
+      if (path === "/api/library") {
+        const kind = new URL(req.url, "http://localhost").searchParams.get(
+          "kind",
+        );
+        try {
+          return json(res, 200, shelf.list(kind));
+        } catch (e) {
+          return reject(res, 400, "Choose a library section.");
+        }
+      }
       if (path === "/api/state")
         return json(res, 200, {
-          authenticated: await connected(cwd),
+          instructions,
+          authenticated: subscription
+            ? subscription.connected()
+            : await connected(cwd),
+          ...(privateHost ? { privateUrl: "https://" + privateHost } : {}),
+          ...(subscription ? { provider: "plan" } : {}),
           agents: db.prepare("SELECT * FROM agents ORDER BY rowid").all(),
           conversations: db
             .prepare("SELECT * FROM conversations ORDER BY updatedAt DESC")
@@ -166,7 +281,26 @@ const server = createServer(async (req, res) => {
       res.setHeader("Content-Type", type);
       return res.end(readFileSync(join(web, file)));
     }
-    if (req.method !== "POST" || !["/api/chat", "/api/agents", "/api/device"].includes(path))
+    if (
+      req.method !== "POST" ||
+      ![
+        "/api/chat",
+        "/api/approval",
+        "/api/agents",
+        "/api/agents/update",
+        "/api/device",
+        "/api/plan/registration",
+        "/api/plan/install",
+        "/api/plan/apps",
+        "/api/connectors",
+        "/api/connectors/setup",
+        "/api/preferences",
+        "/api/models",
+        "/api/library",
+        "/api/library/run",
+        "/api/library/remove",
+      ].includes(path)
+    )
       return reject(res, 404, "Page not found.");
     if (
       req.headers["x-openbot"] !== "personal" ||
@@ -188,14 +322,121 @@ const server = createServer(async (req, res) => {
     }
     if (!body || typeof body !== "object")
       return reject(res, 400, "Invalid request.");
+    if (path === "/api/approval") {
+      if (
+        !decision ||
+        body.id !== decision.id ||
+        typeof body.allow !== "boolean"
+      )
+        return reject(res, 409, "This request is no longer active.");
+      decision.settle(body.allow ? "Allowed" : "Declined");
+      return json(res, 200, { ok: true });
+    }
+    if (path.startsWith("/api/library")) {
+      try {
+        return json(res, 200, shelf.change(path, body));
+      } catch (e) {
+        if ([400, 404].includes(e.status))
+          return reject(res, e.status, e.message);
+        throw e;
+      }
+    }
+    if (path === "/api/models" && subscription) {
+      try {
+        return json(res, 200, await subscription.select(body.slug));
+      } catch {
+        return reject(res, 400, "Choose an available ChatGPT model.");
+      }
+    }
+    if (path === "/api/preferences") {
+      if (
+        typeof body.instructions !== "string" ||
+        body.instructions.length > 8000
+      )
+        return reject(res, 400, "Use up to 8,000 characters.");
+      put(preferences, body.instructions.trim());
+      instructions = body.instructions.trim();
+      return json(res, 200, { instructions });
+    }
+    if (path === "/api/connectors") {
+      if (!apps || !valid(body.agentId, 64) || !agentById.get(body.agentId))
+        return reject(res, 404, "Bot not found.");
+      try {
+        return json(res, 200, await apps.handle(body));
+      } catch (e) {
+        return Number.isInteger(e.status) && e.status >= 400 && e.status < 600
+          ? reject(res, e.status, e.message)
+          : reject(res, 503, "Connector unavailable.");
+      }
+    }
+    if (path === "/api/connectors/setup" || path === "/api/plan/apps") {
+      if (!apps) return reject(res, 404, "App connections are unavailable.");
+      if (
+        path === "/api/connectors/setup" &&
+        (!req.headers.origin || existsSync(join(data, "composio-key")))
+      )
+        return reject(
+          res,
+          403,
+          "Refresh Apps. To replace a configured key use the private setup utility.",
+        );
+      if (
+        path === "/api/plan/apps" &&
+        (tailnet ||
+          local ||
+          req.headers.origin ||
+          req.headers["x-openbot-setup"] !== "ssh")
+      )
+        return reject(res, 403, "Use the private setup utility.");
+      if (typeof body.key !== "string" || !/^\S{16,2048}$/.test(body.key))
+        return reject(res, 400, "Invalid key format.");
+      const result = await fetch(
+        "https://backend.composio.dev/api/v3.1/toolkits?limit=1",
+        {
+          headers: { "x-api-key": body.key },
+          redirect: "error",
+          signal: AbortSignal.timeout(15000),
+        },
+      );
+      if (!result.ok || !Array.isArray((await result.json()).items))
+        return reject(res, 400, "Could not verify this Composio project.");
+      put(join(data, "composio-key"), body.key);
+      return json(res, 200, { configured: true });
+    }
+    if (path.startsWith("/api/plan/")) {
+      if (
+        tailnet ||
+        local ||
+        !subscription ||
+        req.headers.origin ||
+        req.headers["x-openbot-setup"] !== "ssh"
+      )
+        return reject(res, 403, "Use the private setup utility.");
+      if (path === "/api/plan/registration")
+        return json(res, 200, subscription.registration());
+      if (active)
+        return reject(res, 409, "Wait until the current reply completes.");
+      try {
+        subscription.install(body);
+        return json(res, 200, { connected: true });
+      } catch {
+        return reject(
+          res,
+          400,
+          "Cannot replace this account or use this authorization.",
+        );
+      }
+    }
     if (path === "/api/device") {
+      if (subscription || tailnet)
+        return reject(res, 403, "Use Sign in with ChatGPT on the setup Mac.");
       try {
         return json(res, 200, await deviceLogin(cwd));
       } catch {
         return reject(res, 503, "Could not start ChatGPT sign-in. Try again.");
       }
     }
-    if (path === "/api/agents") {
+    if (path === "/api/agents" || path === "/api/agents/update") {
       const { name, instructions = "" } = body;
       if (
         !valid(name, 60) ||
@@ -207,6 +448,16 @@ const server = createServer(async (req, res) => {
           400,
           "Use a name up to 60 characters and instructions up to 8,000.",
         );
+      if (path.endsWith("/update")) {
+        if (!valid(body.id, 64) || !agentById.get(body.id))
+          return reject(res, 404, "Bot not found.");
+        db.prepare("UPDATE agents SET name=?, instructions=? WHERE id=?").run(
+          name.trim(),
+          instructions.trim(),
+          body.id,
+        );
+        return json(res, 200, agentById.get(body.id));
+      }
       const id = randomUUID();
       db.prepare("INSERT INTO agents VALUES (?,?,?)").run(
         id,
@@ -254,10 +505,17 @@ const server = createServer(async (req, res) => {
       res.write(JSON.stringify({ type, ...properties }) + "\n");
     try {
       emit("start", { conversationId: id });
-      const answer = await reply({
+      const answer = await (subscription ? subscription.reply : reply)({
         cwd,
         signal,
-        bot,
+        bot: {
+          ...bot,
+          instructions: [instructions, shelf.memory(bot.id), bot.instructions]
+            .filter(Boolean)
+            .join("\n"),
+        },
+        integrations: apps,
+        approve: (calls) => ask(bot, calls, emit, signal),
         messages: history.all(id),
         message: message.trim(),
         delta: (text) => emit("delta", { text }),
@@ -270,7 +528,9 @@ const server = createServer(async (req, res) => {
         emit("error", {
           error: signal.aborted
             ? "The reply timed out. Try a shorter message."
-            : /^(Codex |Sign in to ChatGPT |Your ChatGPT )/.test(e.message)
+            : /^(Codex |ChatGPT |Sign in to ChatGPT |Your ChatGPT )/.test(
+                  e.message,
+                )
               ? e.message
               : "Could not save the reply. Please try again.",
         });
@@ -282,7 +542,17 @@ const server = createServer(async (req, res) => {
     if (!res.headersSent) reject(res, 500, "Something went wrong. Try again.");
     else res.end();
   }
-});
+}
+let privateServer;
+if (privateHost || owner) {
+  if (!privateHost?.endsWith(".ts.net") || !owner || !subscription)
+    throw Error("Invalid private network configuration");
+  const socket = join(data, "serve.sock");
+  if (existsSync(socket)) unlinkSync(socket);
+  privateServer = createServer((req, res) => handle(req, res, true));
+  privateServer.listen(socket);
+}
+const server = createServer((req, res) => handle(req, res, false));
 server.listen(port, "127.0.0.1", () => {
   const origin = "http://127.0.0.1:" + server.address().port;
   console.log("OpenBot listening on " + origin);
@@ -302,6 +572,8 @@ server.listen(port, "127.0.0.1", () => {
 for (const event of ["SIGINT", "SIGTERM"])
   process.once(event, () => {
     active?.abort();
+    privateServer?.close();
+    privateServer?.closeAllConnections();
     server.close(() => db.close());
     server.closeAllConnections();
   });

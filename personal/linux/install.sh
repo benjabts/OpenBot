@@ -25,12 +25,10 @@ echo "$digest  $stage/node.tar.xz" | sha256sum -c -
 mkdir "$stage/runtime"
 tar -xJf "$stage/node.tar.xz" -C "$stage/runtime" --strip-components=1 --no-same-owner
 export PATH="$stage/runtime/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-npm install -g --prefix "$stage/runtime" --ignore-scripts --no-fund --no-audit @openai/codex@0.167.0
-"$stage/runtime/bin/codex" --version
 install -d -m 755 "$base/web"
 cp -R "$stage/runtime" "$base/"
 cp -R web/dist "$base/web/"
-install -m 644 server.mjs codex.mjs LICENSE "$base/"
+install -m 644 server.mjs codex.mjs plan.mjs library.mjs connectors.mjs LICENSE "$base/"
 chown -R root:root "$base"
 chmod -R a+rX,go-w "$base"
 useradd --system --user-group --home-dir "$state" --no-create-home --shell /usr/sbin/nologin openbot-personal
@@ -40,7 +38,7 @@ systemctl daemon-reload
 systemctl enable --now openbot-personal
 for attempt in {1..20}; do
   if [[ $(curl -s --max-time 2 -o /dev/null -w '%{http_code}' http://127.0.0.1:4816/) == 401 ]]; then
-    echo "Listening privately. Run the device sign-in in the guide."
+    echo "Listening privately. Use the private VM sign-in helper in README.md."
     exit 0
   fi
   sleep 1

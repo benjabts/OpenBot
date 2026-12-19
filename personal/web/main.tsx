@@ -7,7 +7,6 @@ import {
   useQuery,
   useMutation,
 } from "@tanstack/react-query";
-import { BotOrb } from "@/components/agents/bot-orb";
 import { IconPlus } from "@/components/icons";
 import {
   PageHeader,
@@ -23,12 +22,17 @@ import { Textarea } from "@/components/ui/textarea";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { SidebarInset } from "@/components/ui/sidebar";
 import { cn } from "@/lib/utils";
-import { Navigation } from "./navigation";
+import { Navigation, librarySections, type Section } from "./navigation";
+import { Approval } from "./approvals";
+import { Library } from "./library";
+import { Apps } from "./apps";
+import { Settings, notifyReply } from "./settings";
 import { ChatPane } from "./chat";
 import {
   workspace,
   thread,
   createBot,
+  updateBot,
   chat,
   type Thread,
   type Bot,
@@ -36,29 +40,34 @@ import {
 } from "./client";
 
 const cache = new QueryClient({ defaultOptions: { queries: { retry: 1 } } });
-const prefs = localStorage.getItem("personal.theme");
-document.documentElement.classList.toggle(
-  "dark",
-  prefs ? prefs === "dark" : matchMedia("(prefers-color-scheme:dark)").matches,
-);
 
-function NewBot({
+function BotForm({
+  bot,
   cancel,
   choose,
 }: {
+  bot?: Bot;
   cancel: () => void;
   choose: (bot: Bot) => void;
 }) {
-  const [name, setName] = useState("");
-  const [instructions, setInstructions] = useState("");
-  const submit = useMutation({ mutationFn: createBot, onSuccess: choose });
+  const [name, setName] = useState(bot?.name ?? "");
+  const [instructions, setInstructions] = useState(bot?.instructions ?? "");
+  const submit = useMutation({
+    mutationFn: (input: Omit<Bot, "id">) =>
+      bot ? updateBot({ id: bot.id, ...input }) : createBot(input),
+    onSuccess: choose,
+  });
   return (
     <>
       <SidebarToggleBar />
       <PageColumn bar>
         <PageHeader
-          title="New Bot"
-          description="Give your Bot a name and tell it how to help."
+          title={bot ? "Edit Bot" : "New Bot"}
+          description={
+            bot
+              ? "Changes apply to future replies on all your devices."
+              : "Give your Bot a name and tell it how to help."
+          }
         />
         <form
           onSubmit={(e) => {
@@ -86,7 +95,7 @@ function NewBot({
                   type="submit"
                   disabled={!name.trim() || submit.isPending}
                 >
-                  Create Bot
+                  {bot ? "Save changes" : "Create Bot"}
                 </Button>
               </>
             }
@@ -124,20 +133,40 @@ function NewBot({
   );
 }
 
+type Screen = "chat" | "settings" | "new" | Section | Bot;
+function readLocation(): { id: string; screen: Screen } {
+  const hash = location.hash.slice(1).replace(/^\//, "");
+  const page = librarySections.find((s) => s.id === hash)?.id;
+  if (page || hash === "apps" || hash === "settings")
+    return { id: "", screen: page ?? (hash === "apps" ? "apps" : "settings") };
+  return { id: /^[a-f0-9-]{36}$/.test(hash) ? hash : "", screen: "chat" };
+}
+
 function App() {
-  const state = useQuery({ queryKey: ["workspace"], queryFn: workspace });
-  const [id, setId] = useState(() => location.hash.slice(1));
+  const [id, setId] = useState(() => readLocation().id);
   const [selected, setSelected] = useState<string>();
-  const [creating, setCreating] = useState(false);
+  const [screen, setScreen] = useState<Screen>(() => readLocation().screen);
+  const library = librarySections.find((s) => s.id === screen);
+  const editing = typeof screen === "object" ? screen : undefined;
   const [draft, setDraft] = useState("");
   const [error, setError] = useState("");
   const [pending, setPending] = useState<{ prompt: string; answer: string }>();
   const controller = useRef<AbortController | null>(null);
+  // Resume from another device without refreshing the page or losing a draft.
+  // TanStack pauses interval refetches on hidden tabs. Never poll local Codex.
+  const state = useQuery({
+    queryKey: ["workspace"],
+    queryFn: workspace,
+    refetchOnWindowFocus: !pending,
+    refetchInterval: (query) =>
+      !pending && query.state.data?.provider === "plan" ? 20000 : false,
+  });
   const loaded = useQuery({
     queryKey: ["thread", id],
     queryFn: ({ signal }) => thread(id, signal),
     enabled: !!id && !pending,
-    refetchOnWindowFocus: false,
+    refetchOnWindowFocus: true,
+    refetchInterval: state.data?.provider === "plan" ? 20000 : false,
   });
   const data = state.data;
   const active =
@@ -145,19 +174,25 @@ function App() {
     data?.agents[0];
 
   function select(botId?: string, nextId = "") {
-    history.replaceState(null, "", nextId ? "#" + nextId : location.pathname);
     setId(nextId);
     setSelected(botId);
-    setCreating(false);
+    setScreen("chat");
     setError("");
     if (nextId || id || !botId) setDraft("");
   }
   function choose(bot: Bot) {
     cache.setQueryData<Workspace>(
       ["workspace"],
-      (old) => old && { ...old, agents: [...old.agents, bot] },
+      (old) =>
+        old && {
+          ...old,
+          agents: old.agents.some((a) => a.id === bot.id)
+            ? old.agents.map((a) => (a.id === bot.id ? bot : a))
+            : [...old.agents, bot],
+        },
     );
     select(bot.id);
+    void state.refetch();
   }
 
   async function send() {
@@ -186,6 +221,7 @@ function App() {
         ],
       });
       select(active.id, conversationId);
+      notifyReply();
     } catch (cause) {
       setDraft(message);
       setError(
@@ -203,10 +239,62 @@ function App() {
   }
 
   useEffect(() => {
+    // Safari keeps the layout viewport tall when the keyboard slides up.
+    const viewport = window.visualViewport;
+    if (!viewport || !matchMedia("(pointer: coarse)").matches) return;
+    const fit = () => {
+      if (viewport.scale !== 1) return;
+      document.documentElement.style.setProperty(
+        "--visible-height",
+        viewport.height + "px",
+      );
+    };
+    fit();
+    viewport.addEventListener("resize", fit);
+    return () => viewport.removeEventListener("resize", fit);
+  }, []);
+
+  useEffect(() => {
+    const change = () => {
+      if (controller.current) return;
+      const next = readLocation();
+      setScreen(next.screen);
+      if (next.screen === "chat") {
+        setId(next.id);
+        setSelected(undefined);
+        setError("");
+        setDraft("");
+      }
+    };
+    window.addEventListener("hashchange", change);
+    return () => window.removeEventListener("hashchange", change);
+  }, []);
+  useEffect(() => {
+    const route =
+      library?.id ??
+      (screen === "settings" || screen === "apps" ? screen : undefined);
+    const hash = route ? "#/" + route : id ? "#" + id : "";
+    if (location.hash !== hash)
+      history.replaceState(
+        null,
+        "",
+        location.pathname + location.search + hash,
+      );
+  }, [id, library, screen]);
+  useEffect(() => {
     document.title =
-      (loaded.data?.title || (creating ? "New Bot" : "Personal")) +
-      " · OpenBot";
-  }, [loaded.data?.title, creating]);
+      (library
+        ? library.label
+        : screen === "settings"
+          ? "Settings"
+          : screen === "apps"
+            ? "Apps"
+            : screen === "new"
+              ? "New Bot"
+              : editing
+                ? "Edit Bot"
+                : loaded.data?.title || "Personal") + " · OpenBot";
+  }, [loaded.data?.title, screen, editing, library]);
 
   if (!data)
     return (
@@ -226,56 +314,100 @@ function App() {
 
   return (
     <SidebarShell className="h-svh overflow-hidden">
-      <Navigation
-        state={data}
-        active={creating ? "" : id || active?.id || ""}
-        disabled={!!pending}
-        onCreate={() => setCreating(true)}
-        onSelect={select}
-      />
-      <SidebarInset
-        className={cn("min-h-0 min-w-0 overflow-hidden", INSET_BESIDE_PANEL)}
-      >
-        {creating ? (
-          <NewBot cancel={() => setCreating(false)} choose={choose} />
-        ) : id && !loaded.data ? (
-          <>
-            <SidebarToggleBar />
-            <div className="m-auto text-center">
-              {loaded.isError ? (
-                <>
-                  <p role="alert">{loaded.error.message}</p>
-                  <Button className="mt-4" onClick={() => select()}>
-                    Back to conversations
-                  </Button>
-                </>
-              ) : (
-                <p role="status">Opening conversation…</p>
-              )}
-            </div>
-          </>
-        ) : !active ? (
-          <Button className="m-auto" onClick={() => setCreating(true)}>
-            <IconPlus />
-            New Bot
-          </Button>
-        ) : (
-          <ChatPane
-            bot={active}
-            thread={loaded.data}
-            draft={draft}
-            setDraft={setDraft}
-            pending={pending}
-            send={send}
-            stop={() => controller.current?.abort()}
-            error={error}
+      {screen === "settings" ? (
+        <Settings
+          state={data}
+          close={() => setScreen("chat")}
+          select={select}
+          apps={() => setScreen("apps")}
+        />
+      ) : (
+        <>
+          <Navigation
             state={data}
-            retry={() => state.refetch()}
-            onCreate={() => setCreating(true)}
+            active={
+              screen === "chat" ? id || active?.id || "" : (editing?.id ?? "")
+            }
+            page={library?.id ?? (screen === "apps" ? "apps" : undefined)}
+            onPage={(page) => setScreen(page ?? "chat")}
+            onSettings={() => setScreen("settings")}
+            onEdit={(botId) =>
+              setScreen(data.agents.find((a) => a.id === botId) ?? "chat")
+            }
+            disabled={!!pending}
+            onCreate={() => setScreen("new")}
             onSelect={select}
           />
-        )}
-      </SidebarInset>
+          <SidebarInset
+            className={cn(
+              "min-h-0 min-w-0 overflow-hidden",
+              INSET_BESIDE_PANEL,
+            )}
+          >
+            {library ? (
+              <Library
+                key={library.id}
+                kind={library.id}
+                bots={data.agents}
+                close={() => setScreen("chat")}
+                onRun={(agentId: string, prompt: string) => {
+                  select(agentId);
+                  setDraft(prompt);
+                }}
+              />
+            ) : screen === "apps" && data.provider === "plan" ? (
+              <Apps
+                bots={data.agents}
+                initial={active?.id ?? "personal"}
+                close={() => setScreen("chat")}
+              />
+            ) : screen === "new" || editing ? (
+              <BotForm
+                key={editing?.id ?? "new"}
+                bot={editing}
+                cancel={() => setScreen("chat")}
+                choose={choose}
+              />
+            ) : id && !loaded.data ? (
+              <>
+                <SidebarToggleBar />
+                <div className="m-auto text-center">
+                  {loaded.isError ? (
+                    <>
+                      <p role="alert">{loaded.error.message}</p>
+                      <Button className="mt-4" onClick={() => select()}>
+                        Back to conversations
+                      </Button>
+                    </>
+                  ) : (
+                    <p role="status">Opening conversation…</p>
+                  )}
+                </div>
+              </>
+            ) : !active ? (
+              <Button className="m-auto" onClick={() => setScreen("new")}>
+                <IconPlus />
+                New Bot
+              </Button>
+            ) : (
+              <ChatPane
+                bot={active}
+                thread={loaded.data}
+                draft={draft}
+                setDraft={setDraft}
+                pending={pending}
+                send={send}
+                stop={() => controller.current?.abort()}
+                error={error}
+                state={data}
+                retry={() => state.refetch()}
+                onCreate={() => setScreen("new")}
+                onSelect={select}
+              />
+            )}
+          </SidebarInset>
+        </>
+      )}
     </SidebarShell>
   );
 }
@@ -283,6 +415,7 @@ function App() {
 createRoot(document.getElementById("root")!).render(
   <QueryClientProvider client={cache}>
     <TooltipProvider>
+      <Approval />
       <App />
     </TooltipProvider>
   </QueryClientProvider>,

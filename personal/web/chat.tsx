@@ -1,5 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import Markdown from "react-markdown";
+import Markdown, { type Components } from "react-markdown";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { saveEntry } from "./library-client";
 import gfm from "remark-gfm";
 import { HomeField, useHomeIntro } from "@/components/home/home-field";
 import { BotOrb } from "@/components/agents/bot-orb";
@@ -7,6 +9,9 @@ import {
   IconPlus,
   IconArrowUp,
   IconCheck,
+  IconDownload,
+  IconFilePlus,
+  IconLayoutCollage,
   IconCopy,
   IconLoader,
   IconMessagePlus,
@@ -17,6 +22,7 @@ import {
   Message,
   MessageContent,
   MessageHeader,
+  MessageFooter,
 } from "@/components/ui/message";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Button } from "@/components/ui/button";
@@ -25,8 +31,14 @@ import { cn } from "@/lib/utils";
 import { deviceLogin } from "./client";
 import type { Thread, Workspace, Bot, Message as Line } from "./client";
 
-function Copy({ content }: { content: string }) {
-  const [label, setLabel] = useState("Copy reply");
+function Copy({
+  content,
+  title = "Copy reply",
+}: {
+  content: string;
+  title?: string;
+}) {
+  const [label, setLabel] = useState(title);
   return (
     <Button
       aria-label={label}
@@ -41,7 +53,7 @@ function Copy({ content }: { content: string }) {
         } catch {
           setLabel("Copy failed. Select the text and copy it.");
         }
-        setTimeout(() => setLabel("Copy reply"), 2000);
+        setTimeout(() => setLabel(title), 2000);
       }}
     >
       {label === "Copied" ? <IconCheck /> : <IconCopy />}
@@ -51,6 +63,143 @@ function Copy({ content }: { content: string }) {
         </span>
       )}
     </Button>
+  );
+}
+
+function download(content: string, name: string) {
+  const url = URL.createObjectURL(
+    new Blob([content], { type: "text/plain;charset=utf-8" }),
+  );
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+
+// Treat model text as inert data. Never preview code as HTML or execute it.
+const sourceTypes = new Map([
+  ["python", "py"],
+  ["py", "py"],
+  ["javascript", "js"],
+  ["js", "js"],
+  ["typescript", "ts"],
+  ["ts", "ts"],
+  ["json", "json"],
+  ["css", "css"],
+  ["sql", "sql"],
+  ["yaml", "yaml"],
+  ["markdown", "md"],
+  ["java", "java"],
+  ["cpp", "cpp"],
+  ["rust", "rs"],
+  ["go", "go"],
+  ["swift", "swift"],
+  ["c", "c"],
+]);
+const CodeBlock: NonNullable<Components["pre"]> = ({ node, children }) => {
+  const code = node?.children[0];
+  const text =
+    code?.type === "element" && code.tagName === "code"
+      ? code.children
+          .filter((c) => c.type === "text")
+          .map((c) => c.value)
+          .join("")
+      : "";
+  const language =
+    code?.type === "element"
+      ? String(code.properties.className ?? "")
+          .match(/language-([a-z0-9]+)/i)?.[1]
+          ?.toLowerCase()
+      : "";
+  return (
+    <div className="min-w-0 overflow-hidden rounded-lg border bg-muted/50">
+      {text && (
+        <div className="flex items-center gap-1 px-2 py-1 text-muted-foreground">
+          <span className="mr-auto truncate pl-1 font-mono text-xs">
+            {language || "code"}
+          </span>
+          <Copy content={text} title="Copy code" />
+          <Button
+            size="icon-sm"
+            variant="ghost"
+            aria-label="Download code"
+            title="Download code"
+            onClick={() =>
+              download(
+                text,
+                "openbot-code." + (sourceTypes.get(language ?? "") ?? "txt"),
+              )
+            }
+          >
+            <IconDownload />
+          </Button>
+        </div>
+      )}
+      <pre className="m-0! rounded-none!">{children}</pre>
+    </div>
+  );
+};
+
+function ReplyActions({
+  content,
+  agentId,
+  prompt,
+}: {
+  content: string;
+  agentId: string;
+  prompt: string;
+}) {
+  const cache = useQueryClient();
+  const save = useMutation({
+    mutationFn: () =>
+      saveEntry({
+        kind: "artifacts",
+        title:
+          Array.from((prompt || content).replace(/\s+/g, " ").trim())
+            .slice(0, 50)
+            .join("") || "Saved reply",
+        agentId,
+        body: content,
+      }),
+    onSuccess: () =>
+      cache.invalidateQueries({ queryKey: ["library", "artifacts"] }),
+  });
+  return (
+    <MessageFooter className="flex-wrap gap-1 px-0">
+      <Copy content={content} />
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        className="text-muted-foreground"
+        aria-label="Download Markdown"
+        title="Download Markdown"
+        onClick={() => download(content, "openbot-reply.md")}
+      >
+        <IconDownload />
+      </Button>
+      <Button
+        variant="ghost"
+        size="sm"
+        className="text-xs text-muted-foreground"
+        disabled={save.isPending || save.isSuccess}
+        onClick={() => save.mutate()}
+      >
+        {save.isSuccess ? <IconCheck /> : <IconLayoutCollage />}
+        {save.isSuccess
+          ? "Saved to Artifacts"
+          : save.isPending
+            ? "Saving…"
+            : "Save as artifact"}
+      </Button>
+      {save.isError && (
+        <span role="alert" className="basis-full text-destructive">
+          {save.error.message}
+        </span>
+      )}
+    </MessageFooter>
   );
 }
 
@@ -106,6 +255,7 @@ function Transcript({
                       remarkPlugins={[gfm]}
                       skipHtml
                       components={{
+                        pre: CodeBlock,
                         img: ({ alt }) => <span>{alt}</span>,
                         a: ({ href, children }) =>
                           href && /^https?:\/\//i.test(href) ? (
@@ -134,7 +284,11 @@ function Transcript({
                   </p>
                 )}
                 {content && (!streaming || index < messages.length - 1) && (
-                  <Copy content={content} />
+                  <ReplyActions
+                    agentId={bot.id}
+                    content={content}
+                    prompt={messages[index - 1]?.content ?? ""}
+                  />
                 )}
               </MessageContent>
             </Message>
@@ -177,6 +331,43 @@ export function ChatPane({
   const intro = useHomeIntro();
   const area = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
+  const picker = useRef<HTMLInputElement>(null);
+  const [fileNote, setFileNote] = useState("");
+  const [reading, setReading] = useState(false);
+  useLayoutEffect(() => setFileNote(""), [bot.id, thread?.id, !!pending]);
+  async function insertFile(file: File) {
+    if (file.size > 24000) {
+      setFileNote("Choose a text file up to 24 KB.");
+      return;
+    }
+    const target = field.current;
+    setReading(true);
+    try {
+      const text = new TextDecoder("utf-8", { fatal: true }).decode(
+        await file.arrayBuffer(),
+      );
+      if (!text.trim() || /[\x00-\x08\x0e-\x1f]/.test(text)) throw new Error();
+      if (!target || target !== field.current) return;
+      const result = [draft, file.name + "\n" + text]
+        .filter(Boolean)
+        .join("\n\n");
+      if (result.length > 24000) {
+        setFileNote(
+          "Shorten your draft and file to 24,000 characters in total.",
+        );
+        return;
+      }
+      setDraft(result);
+      setFileNote(
+        "Review the file text above and remove anything private before sending.",
+      );
+      target.focus();
+    } catch {
+      setFileNote("Choose a nonempty UTF-8 text file.");
+    } finally {
+      setReading(false);
+    }
+  }
   const home = !pending && !thread;
   const lines: Line[] = thread?.messages ?? [];
   useLayoutEffect(() => {
@@ -186,7 +377,27 @@ export function ChatPane({
 
   const composer = (
     <div ref={area} className="mx-auto flex w-full max-w-3xl flex-col">
-      {!state.authenticated && <ConnectChatGPT retry={retry} />}
+      {!state.authenticated &&
+        (state.provider === "plan" ? (
+          <div className="mb-4 text-sm" role="status">
+            <p className="font-medium">Connect your ChatGPT plan</p>
+            <p>
+              On the Mac you used for setup, open{" "}
+              <strong>Connect ChatGPT.command</strong>. After you sign in, check
+              the connection here.
+            </p>
+            <Button
+              variant="outline"
+              size="sm"
+              className="mt-2"
+              onClick={retry}
+            >
+              Check connection
+            </Button>
+          </div>
+        ) : (
+          <ConnectChatGPT retry={retry} />
+        ))}
       {error && (
         <p className="mb-3 wrap-anywhere text-sm text-destructive" role="alert">
           {error}
@@ -198,7 +409,7 @@ export function ChatPane({
         data-typing={draft ? "" : undefined}
         onSubmit={(e) => {
           e.preventDefault();
-          send();
+          if (!reading) send();
         }}
       >
         <textarea
@@ -209,7 +420,7 @@ export function ChatPane({
           placeholder={"Message " + bot.name + "…"}
           className="block max-h-[35dvh] min-h-12 w-full resize-none field-sizing-content bg-transparent p-1 text-base outline-none placeholder:text-muted-foreground md:text-conversation"
           value={draft}
-          disabled={!state.authenticated || !!pending}
+          disabled={!state.authenticated || !!pending || reading}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {
             if (
@@ -223,6 +434,11 @@ export function ChatPane({
             }
           }}
         />
+        {fileNote && (
+          <p role="status" className="mt-1 text-xs text-muted-foreground">
+            {fileNote}
+          </p>
+        )}
         <div className="mt-2 flex items-center justify-between gap-2">
           <span className="flex min-w-0 items-center gap-2 pl-1 text-sm">
             <BotOrb
@@ -234,7 +450,35 @@ export function ChatPane({
             <span className="truncate font-medium">{bot.name}</span>
           </span>
           <div className="flex shrink-0 items-center gap-3">
-            <span className="text-xs text-muted-foreground">Codex</span>
+            {!pending && state.authenticated && (
+              <>
+                <input
+                  type="file"
+                  ref={picker}
+                  hidden
+                  accept="text/*,.md,.json,.csv,.yaml,.yml,.js,.ts,.py"
+                  onChange={(event) => {
+                    const file = event.currentTarget.files?.[0];
+                    event.currentTarget.value = "";
+                    if (file) void insertFile(file);
+                  }}
+                />
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  aria-label="Insert text file"
+                  title="Insert text file (up to 24 KB)"
+                  disabled={reading}
+                  onClick={() => picker.current?.click()}
+                >
+                  <IconFilePlus />
+                </Button>
+              </>
+            )}
+            {state.provider !== "plan" && (
+              <span className="text-xs text-muted-foreground">Codex</span>
+            )}
             {pending ? (
               <Button
                 key="stop"
@@ -252,7 +496,7 @@ export function ChatPane({
                 key="send"
                 type="submit"
                 className="rounded-full"
-                disabled={!state.authenticated || !draft.trim()}
+                disabled={!state.authenticated || !draft.trim() || reading}
                 size="icon"
                 aria-label="Send message"
                 title="Send message"
@@ -263,6 +507,19 @@ export function ChatPane({
           </div>
         </div>
       </form>
+      {state.provider === "plan" && state.authenticated && (
+        <div className="mt-2 flex flex-wrap justify-center gap-x-2 text-xs text-muted-foreground">
+          <span>Using ChatGPT plan</span>
+          <a
+            className="underline underline-offset-2"
+            href="https://chatgpt.com/settings/usage"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Manage usage
+          </a>
+        </div>
+      )}
     </div>
   );
 
@@ -327,7 +584,7 @@ export function ChatPane({
               {composer}
             </div>
             <div
-              className="mt-6 flex max-w-3xl flex-wrap items-center justify-center gap-2"
+              className="mt-6 flex w-full max-w-3xl flex-wrap items-center justify-center gap-2"
               data-intro="explore"
             >
               {state.agents.map((a) => (
@@ -365,7 +622,7 @@ export function ChatPane({
                 : lines
             }
           />
-          <div className="px-4 pt-3 pb-5">{composer}</div>
+          <div className="shrink-0 px-4 pt-3 pb-5">{composer}</div>
         </>
       )}
     </>
@@ -395,11 +652,17 @@ function ConnectChatGPT({ retry }: { retry: () => void }) {
       {device ? (
         <>
           <p className="my-2">
-            <a className="underline" href={device.url} target="_blank" rel="noreferrer">
+            <a
+              className="underline"
+              href={device.url}
+              target="_blank"
+              rel="noreferrer"
+            >
               Sign in at OpenAI
             </a>{" "}
-            and enter <code className="select-all font-bold">{device.code}</code>.
-            Keep this code private. Then check the connection here.
+            and enter{" "}
+            <code className="select-all font-bold">{device.code}</code>. Keep
+            this code private. Then check the connection here.
           </p>
         </>
       ) : (
